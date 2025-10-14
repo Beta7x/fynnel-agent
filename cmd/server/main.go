@@ -4,35 +4,26 @@ import (
 	"log"
 	"net/http"
 
-	"github.com/Beta7x/fynnel-agent/internal/handler"
-	"github.com/Beta7x/fynnel-agent/internal/ws"
-	"github.com/google/uuid"
-	"github.com/gorilla/websocket"
+	"github.com/Beta7x/fynnel-agent/internal/delivery/router"
+	infraRuntime "github.com/Beta7x/fynnel-agent/internal/infrastructure/runtimeinfo"
+	infraSystem "github.com/Beta7x/fynnel-agent/internal/infrastructure/system"
 )
 
-var upgrader = websocket.Upgrader{
-	CheckOrigin: func(r *http.Request) bool { return true },
-}
-
 func main() {
-	router := ws.NewEventRouter()
-	handler.RegisterHandlers(router) // 🔥 daftar event handler
+	// Build-time/runtime metadata
+	info := infraRuntime.Get()
+	log.Printf("Starting Stream daemon agent - %s/%s version=%s", info.OS, info.Arch, info.Version)
 
-	go router.Run()
+	// Wire dependencies (Clean Architecture composition root)
+	// Create platform executor (auto-resolves by build tag)
+	exec := infraSystem.NewExecutor()
 
-	http.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			log.Println("upgrade error:", err)
-			return
-		}
-		client := ws.NewClientSession(conn, uuid.NewString())
-		router.Register <- client
+	// Create router (delivery) with executor injected
+	r := router.New(exec)
 
-		go client.ReadPump(router)
-		go client.WritePump()
-	})
-
-	log.Println("🚀 Stream Daemon running on :8000")
-	http.ListenAndServe(":8000", nil)
+	srv := &http.Server{Addr: ":8000", Handler: r}
+	log.Printf("listening on %s", srv.Addr)
+	if err := srv.ListenAndServe(); err != nil {
+		log.Fatalf("server failed: %v", err)
+	}
 }

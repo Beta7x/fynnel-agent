@@ -1,2 +1,0 @@
-// Package ws
-package ws
