@@ -1,8 +1,14 @@
 package main
 
 import (
+	"context"
 	"log"
 	"net/http"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
 
 	"github.com/Beta7x/fynnel-agent/internal/delivery/router"
 	infraRuntime "github.com/Beta7x/fynnel-agent/internal/infrastructure/runtimeinfo"
@@ -21,9 +27,32 @@ func main() {
 	// Create router (delivery) with executor injected
 	r := router.New(exec)
 
-	srv := &http.Server{Addr: ":8000", Handler: r}
-	log.Printf("listening on %s", srv.Addr)
-	if err := srv.ListenAndServe(); err != nil {
-		log.Fatalf("server failed: %v", err)
+	server := &http.Server{Addr: ":8000", Handler: r}
+
+	// === Graceful shutdown setup ===
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	wg := &sync.WaitGroup{}
+
+	wg.Go(func() {
+		log.Printf("HTTP/WebSocket server started on %s", server.Addr)
+		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("Unexpected server error: %v", err)
+		}
+	})
+
+	// === Wait for shutdown signal ===
+	<-ctx.Done()
+	log.Println("Shutdown signal received...")
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		log.Printf("Error during server shutdown: %v", err)
 	}
+
+	wg.Wait()
+	log.Println("Stream daemon stopped gracefully.")
 }
